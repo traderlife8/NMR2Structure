@@ -30,12 +30,12 @@ from openpyxl.cell.rich_text import CellRichText, TextBlock
 from openpyxl.cell.text import InlineFont
 from openpyxl.styles import Font, Alignment
 
+SRC = r'Y:\LXH数据处理\新化合物处理\数据格式处理\2026.12.03转换.xlsx'
+DST = os.path.splitext(SRC)[0] + '_合并归属表.xlsx'
+
 IF_I = InlineFont(rFont='Times New Roman', sz=16, i=True, family=1)
 IF_S = InlineFont(rFont='Times New Roman', sz=16, family=1, vertAlign='subscript')
 IF_N = InlineFont(rFont='Times New Roman', sz=16, family=1)
-
-SRC = r'Y:\LXH数据处理\新化合物处理\数据格式处理\2026.11.16_数据格式修改（E环芳构化）.xlsx'
-DST = os.path.splitext(SRC)[0] + '_合并归属表.xlsx'
 
 TYPE_MAP = {'C': 's', 'CH': 'd', 'CH2': 't', 'CH3': 'q', 'OCH3': 'q'}
 CH2_TAIL = re.compile(r'[ab\u03b1\u03b2]$')      # CH2 行的 α/β 或 a/b 构型后缀
@@ -578,6 +578,21 @@ def check_rows(rows):
     return issues
 
 
+def _is_data_sheet(src, sheet):
+    """sheet 是否为待处理的数据表: 第 1 行同时出现含 '糖基' 且不含 '排除' 的标题,
+    以及含 '排除' 的标题 (苷元块). 只读表头一行, 不依赖 sheet 名."""
+    try:
+        head = pd.read_excel(src, sheet_name=sheet, header=None, nrows=1)
+    except Exception:
+        return False
+    if head.empty:
+        return False
+    titles = [str(x) for x in head.iloc[0].tolist() if not _is_blank(x)]
+    has_gly = any('糖基' in t and '排除' not in t for t in titles)
+    has_agly = any('排除' in t for t in titles)
+    return has_gly and has_agly
+
+
 def sort_key(r):
     """排序键: 可排序的按 (′数量, 数字, α/β) 升序; 无法解析的排到最后."""
     k = no_sort_key(r['_plain'])
@@ -599,10 +614,13 @@ def main():
     print(f'CH2 两行 H 相同: {"单行 + 2H 标注" if SINGLE_2H else "两行相同 H"}')
 
     wb_in = load_workbook(SRC, read_only=True)
-    parse_sheets = [n for n in wb_in.sheetnames if n.endswith('解析')]
-    if not parse_sheets:
-        raise SystemExit(f'ERROR: 未找到 "解析" sheet: {wb_in.sheetnames}')
+    all_sheets = wb_in.sheetnames
     wb_in.close()
+    # sheet 名不要求含 '解析': 以第 1 行是否同时有"糖基"和"排除糖基"标题来识别数据 sheet
+    parse_sheets = [n for n in all_sheets if _is_data_sheet(SRC, n)]
+    if not parse_sheets:
+        raise SystemExit(f'ERROR: 未找到可处理的数据 sheet '
+                         f'(第 1 行需含"糖基"/"排除糖基"标题): {all_sheets}')
 
     dfs = pd.read_excel(SRC, sheet_name=parse_sheets, header=None)
 
@@ -610,12 +628,21 @@ def main():
     wb_out.remove(wb_out.active)
     log = []                              # 无法排序的 No. 说明, 另存到源文件同目录
     for name, df in dfs.items():
-        # 块边界: 第 1 行标题含 '糖基数据' / '排除糖基后数据' 的列起点
+        # 块边界: 以第 1 行文字为准. 第一个含 '糖基' 的标题为糖基块起点,
+        # 苷元块为"排除糖基"部分; 不同模板写法不同 ('糖基数据'/'糖基部分',
+        # '排除糖基后数据'/'排除糖基部分（苷元）'), 因此按关键字判断
         titles = df.iloc[0].fillna('').astype(str)
-        starts = [i for i, t in enumerate(titles)
-                  if '糖基数据' in t or '排除糖基后数据' in t]
-        if len(starts) != 2:
-            raise SystemExit(f'ERROR: {name} 未找到糖基/苷元两个块: {starts}')
+        gly_start = [i for i, t in enumerate(titles)
+                     if '糖基' in t and '排除' not in t]
+        agly_start = [i for i, t in enumerate(titles)
+                      if '糖基' in t and '排除' in t]
+        # 兼容没有"排除"字样的模板: 只剩一个含 '糖基' 标题时, 其后第一列为苷元块
+        if len(agly_start) == 0 and len(gly_start) == 1:
+            agly_start = [gly_start[0] + 6]      # 糖基块占 6 列 (peak~1H-NMR)
+        starts = gly_start[:1] + agly_start[:1]
+        if len(starts) != 2 or starts[0] >= starts[1]:
+            raise SystemExit(f'ERROR: {name} 未找到糖基/苷元两个块: '
+                             f'标题={titles.tolist()}')
         bounds = starts + [df.shape[1]]
         rows = []
         for c0, c1 in zip(bounds[:-1], bounds[1:]):
