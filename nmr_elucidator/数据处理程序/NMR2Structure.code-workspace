@@ -1,0 +1,17 @@
+{
+	"folders": [
+		{
+			"path": "../.."
+		},
+		{
+			"path": "Y:/LXH数据处理/毕业论文"
+		}
+	],
+	"trae": {
+		"workspaceId": "31ea3c9b5306d725707f92ea5832dc0a"
+	},
+	"settings": {
+		"python-envs.defaultEnvManager": "ms-python.python:conda",
+		"python-envs.defaultPackageManager": "ms-python.python:conda"
+	}
+}
